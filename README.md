@@ -1,4 +1,13 @@
-# Computercraft-Legacy
+# Computercraft-Legacy (TrainLand Fork)
+
+> [!IMPORTANT]
+> **This is the TrainLand 2.0 fork** of [MrFuzzihead/Computercraft-Legacy](https://github.com/MrFuzzihead/Computercraft-Legacy).
+>
+> Key differences from upstream:
+> - Runs on **standard Java 8** without `lwjgl3ify` (`SdlFileDropWatcher` is skipped when `lwjgl3ify` is absent).
+> - Adds **CoFH RF / OpenComputers energy integration** for computers and pocket computers.
+>
+> Licensed under the **ComputerCraft Public License (CCPL)** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 [![](https://jitpack.io/v/MrFuzzihead/Computercraft-Legacy.svg)](https://jitpack.io/#MrFuzzihead/Computercraft-Legacy)
 [![Build status](https://github.com/MrFuzzihead/Computercraft-Legacy/actions/workflows/build-and-test.yml/badge.svg)](https://github.com/MrFuzzihead/Computercraft-Legacy/actions/workflows/build-and-test.yml)
