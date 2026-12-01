@@ -3,6 +3,7 @@ package dan200.computercraft.shared.media.inventory;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
 import dan200.computercraft.ComputerCraft;
@@ -17,6 +18,25 @@ public class ContainerHeldItem extends Container implements IContainerComputer {
     public ContainerHeldItem(InventoryPlayer player) {
         this.m_slot = player.currentItem;
         this.m_stack = InventoryUtil.copyItem(player.getStackInSlot(this.m_slot));
+        // Expose the held slot off-screen (non-interactive) so NetHandlerPlayServer.processPlayerBlockPlacement
+        // finds a non-null Slot when syncing NBT changes made during onItemRightClick (e.g. computerID/upgradeData).
+        this.addSlotToContainer(new Slot(player, this.m_slot, -10000, -10000) {
+
+            @Override
+            public boolean isItemValid(ItemStack stack) {
+                return false;
+            }
+
+            @Override
+            public boolean canTakeStack(EntityPlayer playerIn) {
+                return false;
+            }
+        });
+    }
+
+    @Override
+    public ItemStack slotClick(int slotId, int clickedButton, int mode, EntityPlayer playerIn) {
+        return null;
     }
 
     public ItemStack getStack() {

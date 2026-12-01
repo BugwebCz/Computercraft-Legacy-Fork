@@ -9,6 +9,7 @@ import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 
+import cpw.mods.fml.common.Loader;
 import dan200.computercraft.ComputerCraft;
 import dan200.computercraft.client.gui.IComputerGui;
 import dan200.computercraft.shared.computer.upload.FileUpload;
@@ -103,6 +104,9 @@ public final class FileUploadSender {
      * </p>
      */
     private static boolean installDropHook() {
+        if (!Loader.isModLoaded("lwjgl3ify")) {
+            return false;
+        }
         // Not at init: SDL only has a window to watch once the game is running, and installing
         // earlier would either fail or attach to nothing.
         try {

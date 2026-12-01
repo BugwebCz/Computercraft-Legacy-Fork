@@ -100,14 +100,10 @@ import dan200.computercraft.shared.util.IEntityDropConsumer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
-// The mod ships Java 17+ bytecode, so every client and server that runs it is already on lwjgl3ify
-// (which is what makes LWJGL2/Forge 1.7.10 work on a modern JVM). Declaring it here makes that
-// explicit, and guarantees LWJGL3 - and so the SDL3 classes behind file drag-and-drop - is present.
 @Mod(
     modid = ComputerCraft.MODID,
     name = ComputerCraft.MODID,
-    version = Tags.VERSION,
-    dependencies = "required-after:lwjgl3ify")
+    version = Tags.VERSION)
 public class ComputerCraft {
 
     public static final String MODID = "ComputerCraft";
@@ -929,21 +925,31 @@ public class ComputerCraft {
             return null;
         }
 
-        try {
-            URI uri = location.toURI();
-            // For jar: URIs (some classloaders use jar:file:/path/to/mod.jar!/package/...),
-            // extract only the file: portion before the "!/" separator.
-            if ("jar".equals(uri.getScheme())) {
-                String ssp = uri.getSchemeSpecificPart();
-                int bangIndex = ssp.indexOf("!/");
-                String fileUriStr = bangIndex >= 0 ? ssp.substring(0, bangIndex) : ssp;
-                return new File(new URI(fileUriStr));
+        if ("jar".equals(location.getProtocol())) {
+            String spec = location.getFile();
+            int bangIndex = spec.indexOf("!/");
+            String inner = bangIndex >= 0 ? spec.substring(0, bangIndex) : spec;
+            try {
+                location = new URL(inner);
+            } catch (java.net.MalformedURLException e) {
+                return null;
             }
-            // For plain file: URIs (the common case), new File(URI) correctly handles
-            // platform-specific paths including Windows drive letters (e.g. file:/C:/path).
-            return new File(uri);
-        } catch (URISyntaxException e) {
-            return null;
+        }
+
+        try {
+            return new File(location.toURI());
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            // Forge's LaunchClassLoader on Java 8 can construct file: URLs with unescaped spaces
+            // (e.g. macOS "Application Support"), which URL.toURI() rejects.
+            String path = location.getPath();
+            if (path == null || path.isEmpty()) return null;
+            File raw = new File(path);
+            if (raw.exists()) return raw;
+            try {
+                File decoded = new File(java.net.URLDecoder.decode(path, "UTF-8"));
+                if (decoded.exists()) return decoded;
+            } catch (java.io.UnsupportedEncodingException | IllegalArgumentException ignored) {}
+            return raw;
         }
     }
 
