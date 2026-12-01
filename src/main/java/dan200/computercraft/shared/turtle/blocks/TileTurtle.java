@@ -16,7 +16,10 @@ import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.IIcon;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.Vec3;
+import net.minecraftforge.common.util.ForgeDirection;
 
+import cofh.api.energy.IEnergyReceiver;
+import cpw.mods.fml.common.Optional;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import dan200.computercraft.ComputerCraft;
@@ -38,7 +41,8 @@ import dan200.computercraft.shared.util.InventoryUtil;
 import dan200.computercraft.shared.util.RedstoneUtil;
 import dan200.computercraft.shared.util.WorldUtil;
 
-public class TileTurtle extends TileComputerBase implements ITurtleTile, IInventory {
+@Optional.Interface(iface = "cofh.api.energy.IEnergyReceiver", modid = "CoFHAPI|energy")
+public class TileTurtle extends TileComputerBase implements ITurtleTile, IInventory, IEnergyReceiver {
 
     private static IIcon s_icon;
     private static IIcon s_iconAdvanced;
@@ -48,6 +52,7 @@ public class TileTurtle extends TileComputerBase implements ITurtleTile, IInvent
     private boolean m_inventoryChanged = false;
     private TurtleBrain m_brain = this.createBrain();
     private boolean m_moved = false;
+    private int m_rfBuffer = 0;
 
     @SideOnly(Side.CLIENT)
     public static void registerIcons(IIconRegister iconRegister) {
@@ -284,6 +289,7 @@ public class TileTurtle extends TileComputerBase implements ITurtleTile, IInvent
         }
 
         this.m_brain.readFromNBT(nbttagcompound);
+        this.m_rfBuffer = Math.max(0, nbttagcompound.getInteger("rfBuffer"));
     }
 
     @Override
@@ -302,6 +308,9 @@ public class TileTurtle extends TileComputerBase implements ITurtleTile, IInvent
 
         nbttagcompound.setTag("Items", nbttaglist);
         this.m_brain.writeToNBT(nbttagcompound);
+        if (this.m_rfBuffer > 0) {
+            nbttagcompound.setInteger("rfBuffer", this.m_rfBuffer);
+        }
     }
 
     @Override
@@ -522,6 +531,61 @@ public class TileTurtle extends TileComputerBase implements ITurtleTile, IInvent
         this.m_inventoryChanged = copy.m_inventoryChanged;
         this.m_brain = copy.m_brain;
         this.m_brain.setOwner(this);
+        this.m_rfBuffer = copy.m_rfBuffer;
         copy.setMoved(true);
+    }
+
+    @Override
+    public boolean canConnectEnergy(ForgeDirection from) {
+        return ComputerCraft.turtleRfRefuelAmount > 0;
+    }
+
+    @Override
+    public int receiveEnergy(ForgeDirection from, int maxReceive, boolean simulate) {
+        int rfPerFuel = ComputerCraft.turtleRfRefuelAmount;
+        if (maxReceive <= 0 || rfPerFuel <= 0) {
+            return 0;
+        }
+        int spaceFuel = Math.max(0, this.m_brain.getFuelLimit() - this.m_brain.getFuelLevel());
+        if (spaceFuel <= 0) {
+            return 0;
+        }
+        long maxRfNeeded = (long) spaceFuel * (long) rfPerFuel - this.m_rfBuffer;
+        if (maxRfNeeded <= 0) {
+            return 0;
+        }
+        int accepted = (int) Math.min(maxReceive, Math.min(Integer.MAX_VALUE, maxRfNeeded));
+        if (!simulate && accepted > 0) {
+            long total = (long) this.m_rfBuffer + (long) accepted;
+            int fuelToAdd = (int) Math.min(spaceFuel, total / rfPerFuel);
+            if (fuelToAdd > 0) {
+                this.m_brain.addFuel(fuelToAdd);
+            }
+            this.m_rfBuffer = (int) (total - (long) fuelToAdd * (long) rfPerFuel);
+            if (this.worldObj != null) {
+                this.markDirty();
+            }
+        }
+        return accepted;
+    }
+
+    @Override
+    public int getEnergyStored(ForgeDirection from) {
+        int rfPerFuel = ComputerCraft.turtleRfRefuelAmount;
+        if (rfPerFuel <= 0) {
+            return 0;
+        }
+        long rf = (long) Math.max(0, this.m_brain.getFuelLevel()) * (long) rfPerFuel + this.m_rfBuffer;
+        return rf > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) rf;
+    }
+
+    @Override
+    public int getMaxEnergyStored(ForgeDirection from) {
+        int rfPerFuel = ComputerCraft.turtleRfRefuelAmount;
+        if (rfPerFuel <= 0) {
+            return 0;
+        }
+        long rf = (long) Math.max(0, this.m_brain.getFuelLimit()) * (long) rfPerFuel;
+        return rf > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) rf;
     }
 }

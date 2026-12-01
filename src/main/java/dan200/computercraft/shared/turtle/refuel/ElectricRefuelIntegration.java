@@ -1,6 +1,7 @@
 package dan200.computercraft.shared.turtle.refuel;
 
 import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.ModAPIManager;
 import dan200.computercraft.ComputerCraft;
 
 /**
@@ -45,15 +46,21 @@ public final class ElectricRefuelIntegration {
             }
         }
 
-        if (isLoaded(COFH_MODID)) {
+        if (isLoaded(COFH_MODID) || hasApi("CoFHAPI|energy")) {
             try {
                 ComputerCraft.registerRefuelHandler(new RFRefuelHandler());
             } catch (RuntimeException | LinkageError e) {
-                ComputerCraft.logger.warn(
-                    "CoFH Core is loaded but its energy item API is unusable; "
-                        + "turtles will not refuel from RF items.",
-                    e);
+                ComputerCraft.logger
+                    .warn("CoFH energy API is present but unusable; " + "turtles will not refuel from RF items.", e);
             }
+        }
+    }
+
+    static boolean hasApi(String apiName) {
+        try {
+            return ModAPIManager.INSTANCE.hasAPI(apiName);
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
         }
     }
 

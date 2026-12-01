@@ -99,11 +99,55 @@ public final class PocketAccess implements IPocketAccess {
                     new PocketAccess(this.m_computer, this.m_inventory, this.m_stack, this.m_entity)));
     }
 
-    private int getInstalledUpgradeID() {
-        if (this.m_stack == null || !(this.m_stack.getItem() instanceof ItemPocketComputer)) {
-            return -1;
-        }
+    @Override
+    public int getEnergyStored() {
+        ItemPocketComputer item = getPocketItem();
+        return item != null ? item.getEnergyStored(this.m_stack) : 0;
+    }
 
-        return ((ItemPocketComputer) this.m_stack.getItem()).getUpgrade(this.m_stack);
+    @Override
+    public int getMaxEnergyStored() {
+        ItemPocketComputer item = getPocketItem();
+        return item != null ? item.getMaxEnergyStored(this.m_stack) : 0;
+    }
+
+    @Override
+    public boolean consumeEnergy(int amount) {
+        if (amount <= 0) {
+            return true;
+        }
+        ItemPocketComputer item = getPocketItem();
+        if (item == null || !item.consumeEnergy(this.m_stack, amount)) {
+            return false;
+        }
+        if (this.m_inventory != null) {
+            this.m_inventory.markDirty();
+        }
+        return true;
+    }
+
+    @Override
+    public int drainEnergy(int maxAmount, boolean simulate) {
+        ItemPocketComputer item = getPocketItem();
+        if (item == null) {
+            return 0;
+        }
+        int drained = item.drainEnergy(this.m_stack, maxAmount, simulate);
+        if (!simulate && drained > 0 && this.m_inventory != null) {
+            this.m_inventory.markDirty();
+        }
+        return drained;
+    }
+
+    private ItemPocketComputer getPocketItem() {
+        if (this.m_stack == null || !(this.m_stack.getItem() instanceof ItemPocketComputer)) {
+            return null;
+        }
+        return (ItemPocketComputer) this.m_stack.getItem();
+    }
+
+    private int getInstalledUpgradeID() {
+        ItemPocketComputer item = getPocketItem();
+        return item != null ? item.getUpgrade(this.m_stack) : -1;
     }
 }

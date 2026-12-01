@@ -8,11 +8,14 @@ import net.minecraft.creativetab.CreativeTabs;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.StatCollector;
 import net.minecraft.world.World;
 
+import cofh.api.energy.IEnergyContainerItem;
+import cpw.mods.fml.common.Optional;
 import dan200.computercraft.ComputerCraft;
 import dan200.computercraft.api.turtle.ITurtleUpgrade;
 import dan200.computercraft.api.turtle.TurtleSide;
@@ -21,8 +24,11 @@ import dan200.computercraft.shared.computer.items.ItemComputerBase;
 import dan200.computercraft.shared.turtle.blocks.ITurtleTile;
 import dan200.computercraft.shared.turtle.core.TurtleBrain;
 import dan200.computercraft.shared.util.Colour;
+import li.cil.oc.api.driver.item.Chargeable;
 
-public abstract class ItemTurtleBase extends ItemComputerBase implements ITurtleItem {
+@Optional.InterfaceList({ @Optional.Interface(iface = "cofh.api.energy.IEnergyContainerItem", modid = "CoFHAPI|energy"),
+    @Optional.Interface(iface = "li.cil.oc.api.driver.item.Chargeable", modid = "OpenComputers") })
+public abstract class ItemTurtleBase extends ItemComputerBase implements ITurtleItem, IEnergyContainerItem, Chargeable {
 
     protected ItemTurtleBase(Block block) {
         super(block);
@@ -137,4 +143,87 @@ public abstract class ItemTurtleBase extends ItemComputerBase implements ITurtle
 
     @Override
     public abstract int getFuelLevel(ItemStack var1);
+
+    public int getFuelLimit(ItemStack stack) {
+        ComputerFamily family = this.getFamily(stack);
+        return family == ComputerFamily.Advanced ? ComputerCraft.advancedTurtleFuelLimit
+            : ComputerCraft.turtleFuelLimit;
+    }
+
+    public void setFuelLevel(ItemStack stack, int fuelLevel) {
+        if (stack == null) {
+            return;
+        }
+        int clamped = Math.max(0, Math.min(this.getFuelLimit(stack), fuelLevel));
+        if (!stack.hasTagCompound()) {
+            stack.setTagCompound(new NBTTagCompound());
+        }
+        stack.getTagCompound()
+            .setInteger("fuelLevel", clamped);
+    }
+
+    @Override
+    public int receiveEnergy(ItemStack container, int maxReceive, boolean simulate) {
+        int rfPerFuel = ComputerCraft.turtleRfRefuelAmount;
+        if (container == null || container.stackSize != 1 || maxReceive <= 0 || rfPerFuel <= 0) {
+            return 0;
+        }
+        int fuel = this.getFuelLevel(container);
+        int limit = this.getFuelLimit(container);
+        int space = Math.max(0, limit - fuel);
+        if (space <= 0) {
+            return 0;
+        }
+        int fuelToAdd = Math.min(space, maxReceive / rfPerFuel);
+        if (fuelToAdd <= 0) {
+            return 0;
+        }
+        long rfUsed = (long) fuelToAdd * (long) rfPerFuel;
+        int accepted = rfUsed > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) rfUsed;
+        if (!simulate) {
+            this.setFuelLevel(container, fuel + fuelToAdd);
+        }
+        return accepted;
+    }
+
+    @Override
+    public int extractEnergy(ItemStack container, int maxExtract, boolean simulate) {
+        return 0;
+    }
+
+    @Override
+    public int getEnergyStored(ItemStack container) {
+        int rfPerFuel = ComputerCraft.turtleRfRefuelAmount;
+        if (container == null || rfPerFuel <= 0) {
+            return 0;
+        }
+        long rf = (long) Math.max(0, this.getFuelLevel(container)) * (long) rfPerFuel;
+        return rf > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) rf;
+    }
+
+    @Override
+    public int getMaxEnergyStored(ItemStack container) {
+        int rfPerFuel = ComputerCraft.turtleRfRefuelAmount;
+        if (container == null || rfPerFuel <= 0) {
+            return 0;
+        }
+        long rf = (long) Math.max(0, this.getFuelLimit(container)) * (long) rfPerFuel;
+        return rf > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) rf;
+    }
+
+    @Override
+    public boolean canCharge(ItemStack stack) {
+        return stack != null && stack.stackSize == 1 && ComputerCraft.turtleRfRefuelAmount > 0;
+    }
+
+    @Override
+    public double charge(ItemStack stack, double amount, boolean simulate) {
+        if (!this.canCharge(stack) || amount <= 0.0) {
+            return amount;
+        }
+        double rfPerOc = Math.max(1.0, ComputerCraft.rfPerOcEnergy);
+        int maxRf = (int) Math.min(Integer.MAX_VALUE, Math.floor(amount * rfPerOc));
+        int receivedRf = this.receiveEnergy(stack, maxRf, simulate);
+        return Math.max(0.0, amount - (receivedRf / rfPerOc));
+    }
 }

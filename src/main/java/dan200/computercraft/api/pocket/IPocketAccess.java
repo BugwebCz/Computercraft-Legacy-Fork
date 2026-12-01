@@ -90,4 +90,43 @@ public interface IPocketAccess {
      * </p>
      */
     void invalidatePeripheral();
+
+    /**
+     * Current energy stored in the pocket computer's battery, in RF.
+     *
+     * @return stored energy in RF, or {@code 0} if unsupported
+     */
+    default int getEnergyStored() {
+        return 0;
+    }
+
+    /**
+     * Maximum energy capacity of the pocket computer's battery, in RF.
+     *
+     * @return maximum energy capacity in RF, or {@code 0} if unsupported
+     */
+    default int getMaxEnergyStored() {
+        return 0;
+    }
+
+    /**
+     * Attempts to consume the exact {@code amount} of RF from the pocket computer's battery.
+     *
+     * @param amount RF to consume (values {@code <= 0} succeed immediately without changing energy)
+     * @return {@code true} if the battery had enough energy and it was deducted, {@code false} otherwise
+     */
+    default boolean consumeEnergy(int amount) {
+        return amount <= 0;
+    }
+
+    /**
+     * Drains up to {@code maxAmount} RF from the pocket computer's battery.
+     *
+     * @param maxAmount maximum RF to drain
+     * @param simulate  if {@code true}, the battery is not modified
+     * @return the amount of RF actually drained
+     */
+    default int drainEnergy(int maxAmount, boolean simulate) {
+        return 0;
+    }
 }

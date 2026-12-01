@@ -18,6 +18,8 @@ import net.minecraft.world.World;
 
 import com.google.common.base.Objects;
 
+import cofh.api.energy.IEnergyContainerItem;
+import cpw.mods.fml.common.Optional;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import dan200.computercraft.ComputerCraft;
@@ -32,8 +34,13 @@ import dan200.computercraft.shared.computer.items.IComputerItem;
 import dan200.computercraft.shared.pocket.PocketAccess;
 import dan200.computercraft.shared.pocket.PocketUpgrades;
 import dan200.computercraft.shared.pocket.apis.PocketAPI;
+import li.cil.oc.api.driver.item.Chargeable;
 
-public class ItemPocketComputer extends Item implements IComputerItem, IMedia {
+@Optional.InterfaceList({ @Optional.Interface(iface = "cofh.api.energy.IEnergyContainerItem", modid = "CoFHAPI|energy"),
+    @Optional.Interface(iface = "li.cil.oc.api.driver.item.Chargeable", modid = "OpenComputers") })
+public class ItemPocketComputer extends Item implements IComputerItem, IMedia, IEnergyContainerItem, Chargeable {
+
+    private static final String NBT_ENERGY = "energy";
 
     public static IIcon[] s_icons;
 
@@ -253,6 +260,21 @@ public class ItemPocketComputer extends Item implements IComputerItem, IMedia {
                 if (upgrade != null) {
                     upgrade.update(new PocketAccess(computer, inventory, stack, entity), peripheral);
                 }
+
+                if (ComputerCraft.computersRequireEnergy && this.getMaxEnergyStored(stack) > 0 && computer.isOn()) {
+                    if (this.getEnergyStored(stack) <= 0) {
+                        computer.shutdown();
+                    } else if (ComputerCraft.pocketEnergyPerTick > 0 && world.getTotalWorldTime() % 20 == 0) {
+                        int drain = (int) Math.min(Integer.MAX_VALUE, (long) ComputerCraft.pocketEnergyPerTick * 20L);
+                        this.drainEnergy(stack, drain, false);
+                        if (inventory != null) {
+                            inventory.markDirty();
+                        }
+                        if (this.getEnergyStored(stack) <= 0) {
+                            computer.shutdown();
+                        }
+                    }
+                }
             }
         } else {
             ClientComputer computer = this.createClientComputer(stack);
@@ -264,7 +286,10 @@ public class ItemPocketComputer extends Item implements IComputerItem, IMedia {
         if (!world.isRemote) {
             ServerComputer computer = this.createServerComputer(world, player.inventory, stack);
             if (computer != null) {
-                computer.turnOn();
+                if (!ComputerCraft.computersRequireEnergy || this.getMaxEnergyStored(stack) <= 0
+                    || this.getEnergyStored(stack) > 0) {
+                    computer.turnOn();
+                }
             }
 
             ComputerCraft.openPocketComputerGUI(player);
@@ -296,12 +321,136 @@ public class ItemPocketComputer extends Item implements IComputerItem, IMedia {
     }
 
     public void addInformation(ItemStack stack, EntityPlayer player, List list, boolean debug) {
+        int max = this.getMaxEnergyStored(stack);
+        if (max > 0) {
+            int stored = this.getEnergyStored(stack);
+            int pct = (int) Math.round(100.0 * stored / max);
+            list.add("Battery: " + pct + "% (" + stored + " / " + max + " RF)");
+        }
         if (debug) {
             int id = this.getComputerID(stack);
             if (id >= 0) {
                 list.add("(Computer ID: " + id + ")");
             }
         }
+    }
+
+    @Override
+    public boolean showDurabilityBar(ItemStack stack) {
+        int max = this.getMaxEnergyStored(stack);
+        return max > 0 && stack != null
+            && stack.hasTagCompound()
+            && stack.getTagCompound()
+                .hasKey(NBT_ENERGY)
+            && this.getEnergyStored(stack) < max;
+    }
+
+    @Override
+    public double getDurabilityForDisplay(ItemStack stack) {
+        int max = this.getMaxEnergyStored(stack);
+        if (max <= 0) {
+            return 0.0;
+        }
+        return 1.0 - ((double) this.getEnergyStored(stack) / (double) max);
+    }
+
+    public void setEnergyStored(ItemStack stack, int energy) {
+        if (stack == null) {
+            return;
+        }
+        int max = this.getMaxEnergyStored(stack);
+        int clamped = Math.max(0, Math.min(max, energy));
+        if (!stack.hasTagCompound()) {
+            stack.setTagCompound(new NBTTagCompound());
+        }
+        stack.getTagCompound()
+            .setInteger(NBT_ENERGY, clamped);
+    }
+
+    public boolean consumeEnergy(ItemStack stack, int amount) {
+        if (amount <= 0) {
+            return true;
+        }
+        if (stack == null) {
+            return false;
+        }
+        int stored = this.getEnergyStored(stack);
+        if (stored < amount) {
+            return false;
+        }
+        this.setEnergyStored(stack, stored - amount);
+        return true;
+    }
+
+    public int drainEnergy(ItemStack stack, int maxAmount, boolean simulate) {
+        if (stack == null || maxAmount <= 0) {
+            return 0;
+        }
+        int stored = this.getEnergyStored(stack);
+        int drained = Math.min(stored, maxAmount);
+        if (!simulate && drained > 0) {
+            this.setEnergyStored(stack, stored - drained);
+        }
+        return drained;
+    }
+
+    @Override
+    public int receiveEnergy(ItemStack container, int maxReceive, boolean simulate) {
+        if (container == null || maxReceive <= 0) {
+            return 0;
+        }
+        int max = this.getMaxEnergyStored(container);
+        if (max <= 0) {
+            return 0;
+        }
+        int stored = this.getEnergyStored(container);
+        int received = Math.min(max - stored, maxReceive);
+        if (!simulate && received > 0) {
+            this.setEnergyStored(container, stored + received);
+        }
+        return received;
+    }
+
+    @Override
+    public int extractEnergy(ItemStack container, int maxExtract, boolean simulate) {
+        return 0;
+    }
+
+    @Override
+    public int getEnergyStored(ItemStack container) {
+        if (container == null) {
+            return 0;
+        }
+        int max = this.getMaxEnergyStored(container);
+        if (max <= 0) {
+            return 0;
+        }
+        NBTTagCompound tag = container.getTagCompound();
+        if (tag == null || !tag.hasKey(NBT_ENERGY)) {
+            return max;
+        }
+        return Math.max(0, Math.min(max, tag.getInteger(NBT_ENERGY)));
+    }
+
+    @Override
+    public int getMaxEnergyStored(ItemStack container) {
+        return Math.max(0, ComputerCraft.pocketEnergyCapacity);
+    }
+
+    @Override
+    public boolean canCharge(ItemStack stack) {
+        return stack != null && this.getMaxEnergyStored(stack) > 0;
+    }
+
+    @Override
+    public double charge(ItemStack stack, double amount, boolean simulate) {
+        if (stack == null || amount <= 0.0 || this.getMaxEnergyStored(stack) <= 0) {
+            return amount;
+        }
+        double rfPerOc = Math.max(1.0, ComputerCraft.rfPerOcEnergy);
+        int maxRf = (int) Math.min(Integer.MAX_VALUE, Math.floor(amount * rfPerOc));
+        int receivedRf = this.receiveEnergy(stack, maxRf, simulate);
+        return Math.max(0.0, amount - (receivedRf / rfPerOc));
     }
 
     public IIcon getIcon(ItemStack stack, int renderPass, EntityPlayer player, ItemStack usingItem, int useRemaining) {

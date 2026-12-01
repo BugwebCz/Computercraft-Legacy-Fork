@@ -2,7 +2,6 @@ package dan200.computercraft;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.ArrayList;
@@ -100,10 +99,7 @@ import dan200.computercraft.shared.util.IEntityDropConsumer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
-@Mod(
-    modid = ComputerCraft.MODID,
-    name = ComputerCraft.MODID,
-    version = Tags.VERSION)
+@Mod(modid = ComputerCraft.MODID, name = ComputerCraft.MODID, version = Tags.VERSION)
 public class ComputerCraft {
 
     public static final String MODID = "ComputerCraft";
@@ -146,6 +142,18 @@ public class ComputerCraft {
      * capacitor is worth 10,000 fuel (capped by the turtle's own tank). Zero or less disables RF refuelling.
      */
     public static int turtleRfRefuelAmount = 100;
+    /** Whether computers and pocket computers require RF/OC energy to stay powered on. */
+    public static boolean computersRequireEnergy = false;
+    /** Internal RF buffer capacity for placed Computer blocks. */
+    public static int computerEnergyCapacity = 20000;
+    /** RF consumed per tick by a running Computer block when {@link #computersRequireEnergy} is enabled. */
+    public static int computerEnergyPerTick = 4;
+    /** Internal RF battery capacity for Pocket Computers. */
+    public static int pocketEnergyCapacity = 200000;
+    /** RF consumed per tick by a running Pocket Computer when {@link #computersRequireEnergy} is enabled. */
+    public static int pocketEnergyPerTick = 1;
+    /** Conversion ratio from OpenComputers energy units to RF (OC default: 10 RF = 1 OC). */
+    public static double rfPerOcEnergy = 10.0;
     public static int computerThreadTimeout = 7000;
     public static int computerThreads = 4;
     public static String biosPath = "/assets/computercraft/lua/bios.lua";
@@ -332,6 +340,24 @@ public class ComputerCraft {
         prop = config.get("general", "turtleRfRefuelAmount", turtleRfRefuelAmount);
         prop.comment = "RF required for one unit of turtle fuel when refuelling from a CoFH energy item. 0 disables RF refuelling.";
         turtleRfRefuelAmount = prop.getInt(turtleRfRefuelAmount);
+        prop = config.get("general", "computersRequireEnergy", computersRequireEnergy);
+        prop.comment = "Set whether Computers and Pocket Computers require RF/OC energy to turn on and stay running.";
+        computersRequireEnergy = prop.getBoolean(computersRequireEnergy);
+        prop = config.get("general", "computerEnergyCapacity", computerEnergyCapacity);
+        prop.comment = "Internal RF energy buffer capacity of placed Computer blocks.";
+        computerEnergyCapacity = Math.max(0, prop.getInt(computerEnergyCapacity));
+        prop = config.get("general", "computerEnergyPerTick", computerEnergyPerTick);
+        prop.comment = "RF consumed per tick by a running Computer block when computersRequireEnergy is enabled.";
+        computerEnergyPerTick = Math.max(0, prop.getInt(computerEnergyPerTick));
+        prop = config.get("general", "pocketEnergyCapacity", pocketEnergyCapacity);
+        prop.comment = "Internal RF battery capacity of Pocket Computers.";
+        pocketEnergyCapacity = Math.max(0, prop.getInt(pocketEnergyCapacity));
+        prop = config.get("general", "pocketEnergyPerTick", pocketEnergyPerTick);
+        prop.comment = "RF consumed per tick by a running Pocket Computer when computersRequireEnergy is enabled.";
+        pocketEnergyPerTick = Math.max(0, prop.getInt(pocketEnergyPerTick));
+        prop = config.get("general", "rfPerOcEnergy", rfPerOcEnergy);
+        prop.comment = "Conversion ratio of RF per 1 OpenComputers energy unit (default 10.0).";
+        rfPerOcEnergy = Math.max(1.0, prop.getDouble(rfPerOcEnergy));
         prop = config.get("general", "computerThreadTimeout", computerThreadTimeout);
         prop.comment = "The maximum time (in milliseconds) a computer thread is allowed to run before being considered crashed";
         computerThreadTimeout = prop.getInt();
