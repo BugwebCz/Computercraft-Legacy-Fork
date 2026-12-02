@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import net.minecraft.client.renderer.texture.IIconRegister;
 import net.minecraft.entity.player.EntityPlayer;
@@ -38,6 +39,7 @@ import dan200.computercraft.api.peripheral.IComputerAccess;
 import dan200.computercraft.api.peripheral.IMultiTypePeripheral;
 import dan200.computercraft.api.peripheral.IPeripheral;
 import dan200.computercraft.api.peripheral.IPeripheralTargeted;
+import dan200.computercraft.api.peripheral.NotAttachedException;
 import dan200.computercraft.api.peripheral.PeripheralTypes;
 import dan200.computercraft.shared.common.BlockGeneric;
 import dan200.computercraft.shared.peripheral.PeripheralType;
@@ -61,6 +63,8 @@ public class TileCable extends TileModemBase implements INetwork {
     private boolean m_peripheralsKnown = false;
     private boolean m_destroyed = false;
     private int m_lastSearchID = 0;
+    private volatile int m_cachedDirection = -1;
+    private volatile String m_cachedConnectedPeripheralName = null;
 
     @SideOnly(Side.CLIENT)
     public static void registerIcons(IIconRegister iconRegister) {
@@ -150,11 +154,18 @@ public class TileCable extends TileModemBase implements INetwork {
     @Override
     public int getDirection() {
         int metadata = this.getMetadata();
-        if (metadata < 6) {
-            return metadata;
-        } else {
-            return metadata < 12 ? metadata - 6 : 2;
-        }
+        int dir = metadata < 6 ? metadata : (metadata < 12 ? metadata - 6 : 2);
+        this.m_cachedDirection = dir;
+        return dir;
+    }
+
+    /**
+     * Direction cached on the server thread so off-thread peripheral calls do not read
+     * {@link World#getBlockMetadata}.
+     */
+    protected int getCachedDirection() {
+        int cached = this.m_cachedDirection;
+        return cached >= 0 ? cached : this.getDirection();
     }
 
     @Override
@@ -162,8 +173,10 @@ public class TileCable extends TileModemBase implements INetwork {
         int metadata = this.getMetadata();
         if (metadata < 6) {
             this.setMetadata(dir);
+            this.m_cachedDirection = dir;
         } else if (metadata < 12) {
             this.setMetadata(dir + 6);
+            this.m_cachedDirection = dir;
         }
     }
 
@@ -213,6 +226,8 @@ public class TileCable extends TileModemBase implements INetwork {
                         PeripheralItemFactory.create(PeripheralType.WiredModem, this.getLabel(), 1));
                     this.setLabel(null);
                     this.worldObj.setBlockMetadataWithNotify(this.xCoord, this.yCoord, this.zCoord, 13, 3);
+                    this.m_cachedDirection = 2;
+                    this.m_cachedConnectedPeripheralName = null;
             }
         }
 
@@ -432,6 +447,7 @@ public class TileCable extends TileModemBase implements INetwork {
     public void updateEntity() {
         super.updateEntity();
         if (!this.worldObj.isRemote) {
+            this.getDirection();
             synchronized (this.m_peripheralsByName) {
                 if (!this.m_peripheralsKnown) {
                     this.findPeripherals();
@@ -505,9 +521,10 @@ public class TileCable extends TileModemBase implements INetwork {
 
     /**
      * The local peripheral name a modem on the given side must not see as a remote peripheral.
+     * Uses server-thread-cached state so Computer Worker threads do not touch {@link World}.
      */
     protected String getLocalPeripheralNameForSide(int side) {
-        return this.getConnectedPeripheralName();
+        return this.m_peripheralAccessAllowed ? this.m_cachedConnectedPeripheralName : null;
     }
 
     /**
@@ -516,6 +533,7 @@ public class TileCable extends TileModemBase implements INetwork {
     protected void collectLocalPeripherals(Map<String, IPeripheral> peripherals) {
         IPeripheral peripheral = this.getConnectedPeripheral();
         String name = this.getConnectedPeripheralName();
+        this.m_cachedConnectedPeripheralName = name;
         if (peripheral != null && name != null) {
             peripherals.put(name, peripheral);
         }
@@ -531,6 +549,7 @@ public class TileCable extends TileModemBase implements INetwork {
     public void networkChanged() {
         if (!this.worldObj.isRemote) {
             if (!this.m_destroyed) {
+                this.getDirection();
                 this.searchNetwork(new TileCable.ICableVisitor() {
 
                     @Override
@@ -588,6 +607,8 @@ public class TileCable extends TileModemBase implements INetwork {
                     modem.collectLocalPeripherals(newPeripheralsByName);
                 }
             });
+        } else {
+            this.m_cachedConnectedPeripheralName = null;
         }
 
         synchronized (this.m_peripheralsByName) {
@@ -614,6 +635,7 @@ public class TileCable extends TileModemBase implements INetwork {
             }
         } else {
             this.m_peripheralAccessAllowed = false;
+            this.m_cachedConnectedPeripheralName = null;
         }
 
         this.updateAnim();
@@ -629,8 +651,11 @@ public class TileCable extends TileModemBase implements INetwork {
                     new File(ComputerCraft.getWorldDir(this.worldObj), "computer/lastid_" + type + ".txt"));
             }
 
-            return type + "_" + this.m_attachedPeripheralID;
+            String name = type + "_" + this.m_attachedPeripheralID;
+            this.m_cachedConnectedPeripheralName = name;
+            return name;
         } else {
+            this.m_cachedConnectedPeripheralName = null;
             return null;
         }
     }
@@ -758,7 +783,7 @@ public class TileCable extends TileModemBase implements INetwork {
 
         private final TileCable m_entity;
         private final int m_side;
-        private final Map<String, TileCable.RemotePeripheralWrapper> m_peripheralWrappersByName = new HashMap<>();
+        private final Map<IComputerAccess, Map<String, TileCable.RemotePeripheralWrapper>> m_peripheralsByComputer = new HashMap<>();
 
         public Peripheral(TileCable entity) {
             this(entity, -1, entity != null ? entity.getModemState() : new ModemState());
@@ -791,7 +816,7 @@ public class TileCable extends TileModemBase implements INetwork {
 
         @Override
         protected Vec3 getPosition() {
-            int direction = this.m_side >= 0 ? this.m_side : this.m_entity.getDirection();
+            int direction = this.m_side >= 0 ? this.m_side : this.m_entity.getCachedDirection();
             int x = this.m_entity.xCoord + Facing.offsetsXForSide[direction];
             int y = this.m_entity.yCoord + Facing.offsetsYForSide[direction];
             int z = this.m_entity.zCoord + Facing.offsetsZForSide[direction];
@@ -799,34 +824,45 @@ public class TileCable extends TileModemBase implements INetwork {
         }
 
         private String getLocalPeripheralName() {
-            int side = this.m_side >= 0 ? this.m_side : this.m_entity.getDirection();
+            int side = this.m_side >= 0 ? this.m_side : this.m_entity.getCachedDirection();
             return this.m_entity.getLocalPeripheralNameForSide(side);
         }
 
         private String[] getTypesRemote(String remoteName) {
+            return this.getTypesRemote(this.getComputer(), remoteName);
+        }
+
+        private String[] getTypesRemote(IComputerAccess computer, String remoteName) {
             synchronized (this) {
-                TileCable.RemotePeripheralWrapper wrapper = this.m_peripheralWrappersByName.get(remoteName);
+                Map<String, TileCable.RemotePeripheralWrapper> wrappers = this.m_peripheralsByComputer.get(computer);
+                TileCable.RemotePeripheralWrapper wrapper = wrappers != null ? wrappers.get(remoteName) : null;
                 return wrapper != null ? wrapper.getTypes() : null;
             }
         }
 
         private String getTypeRemote(String remoteName) {
-            String[] types = this.getTypesRemote(remoteName);
+            return this.getTypeRemote(this.getComputer(), remoteName);
+        }
+
+        private String getTypeRemote(IComputerAccess computer, String remoteName) {
+            String[] types = this.getTypesRemote(computer, remoteName);
             return types != null ? String.join(";", types) : null;
         }
 
-        private String[] getMethodNamesRemote(String remoteName) {
+        private String[] getMethodNamesRemote(IComputerAccess computer, String remoteName) {
             synchronized (this) {
-                TileCable.RemotePeripheralWrapper wrapper = this.m_peripheralWrappersByName.get(remoteName);
+                Map<String, TileCable.RemotePeripheralWrapper> wrappers = this.m_peripheralsByComputer.get(computer);
+                TileCable.RemotePeripheralWrapper wrapper = wrappers != null ? wrappers.get(remoteName) : null;
                 return wrapper != null ? wrapper.getMethodNames() : null;
             }
         }
 
-        private Object[] callMethodRemote(String remoteName, ILuaContext context, String method, Object[] arguments)
-            throws LuaException, InterruptedException {
+        private Object[] callMethodRemote(IComputerAccess computer, String remoteName, ILuaContext context,
+            String method, Object[] arguments) throws LuaException, InterruptedException {
             TileCable.RemotePeripheralWrapper wrapper;
             synchronized (this) {
-                wrapper = this.m_peripheralWrappersByName.get(remoteName);
+                Map<String, TileCable.RemotePeripheralWrapper> wrappers = this.m_peripheralsByComputer.get(computer);
+                wrapper = wrappers != null ? wrappers.get(remoteName) : null;
             }
 
             if (wrapper != null) {
@@ -836,36 +872,80 @@ public class TileCable extends TileModemBase implements INetwork {
             }
         }
 
+        private void collectSyncActions(IComputerAccess computer,
+            Map<String, TileCable.RemotePeripheralWrapper> wrappers, Map<String, IPeripheral> peripherals,
+            String localName, List<TileCable.RemotePeripheralWrapper> toDetach,
+            List<TileCable.RemotePeripheralWrapper> toAttach) {
+            Iterator<Map.Entry<String, TileCable.RemotePeripheralWrapper>> it = wrappers.entrySet()
+                .iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, TileCable.RemotePeripheralWrapper> entry = it.next();
+                IPeripheral target = peripherals.get(entry.getKey());
+                if (target == null || !entry.getValue()
+                    .isFor(target)) {
+                    TileCable.RemotePeripheralWrapper wrapper = entry.getValue();
+                    wrapper.cancel();
+                    toDetach.add(wrapper);
+                    it.remove();
+                }
+            }
+
+            for (Map.Entry<String, IPeripheral> entry : peripherals.entrySet()) {
+                if (entry.getKey()
+                    .equals(localName)) continue;
+                if (!wrappers.containsKey(entry.getKey())) {
+                    TileCable.RemotePeripheralWrapper wrapper = new TileCable.RemotePeripheralWrapper(
+                        entry.getValue(),
+                        computer,
+                        entry.getKey(),
+                        this.m_entity);
+                    wrappers.put(entry.getKey(), wrapper);
+                    toAttach.add(wrapper);
+                }
+            }
+        }
+
         void syncPeripherals(Map<String, IPeripheral> peripherals) {
             String localName = this.getLocalPeripheralName();
+            List<TileCable.RemotePeripheralWrapper> toDetach = new ArrayList<>();
+            List<TileCable.RemotePeripheralWrapper> toAttach = new ArrayList<>();
             synchronized (this) {
-                Iterator<Map.Entry<String, TileCable.RemotePeripheralWrapper>> it = this.m_peripheralWrappersByName
-                    .entrySet()
-                    .iterator();
-                while (it.hasNext()) {
-                    Map.Entry<String, TileCable.RemotePeripheralWrapper> entry = it.next();
-                    IPeripheral target = peripherals.get(entry.getKey());
-                    if (target == null || !entry.getValue()
-                        .isFor(target)) {
-                        entry.getValue()
-                            .detach();
-                        it.remove();
-                    }
+                for (Map.Entry<IComputerAccess, Map<String, TileCable.RemotePeripheralWrapper>> entry : this.m_peripheralsByComputer
+                    .entrySet()) {
+                    this.collectSyncActions(
+                        entry.getKey(),
+                        entry.getValue(),
+                        peripherals,
+                        localName,
+                        toDetach,
+                        toAttach);
                 }
+            }
 
-                for (Map.Entry<String, IPeripheral> entry : peripherals.entrySet()) {
-                    if (entry.getKey()
-                        .equals(localName)) continue;
-                    if (!this.m_peripheralWrappersByName.containsKey(entry.getKey())) {
-                        TileCable.RemotePeripheralWrapper wrapper = new TileCable.RemotePeripheralWrapper(
-                            entry.getValue(),
-                            this.getComputer(),
-                            entry.getKey(),
-                            this.m_entity);
-                        this.m_peripheralWrappersByName.put(entry.getKey(), wrapper);
-                        wrapper.attach();
-                    }
+            for (TileCable.RemotePeripheralWrapper wrapper : toDetach) {
+                wrapper.detach();
+            }
+            for (TileCable.RemotePeripheralWrapper wrapper : toAttach) {
+                wrapper.attach();
+            }
+        }
+
+        private void syncPeripheralsForComputer(IComputerAccess computer, Map<String, IPeripheral> peripherals) {
+            String localName = this.getLocalPeripheralName();
+            List<TileCable.RemotePeripheralWrapper> toDetach = new ArrayList<>();
+            List<TileCable.RemotePeripheralWrapper> toAttach = new ArrayList<>();
+            synchronized (this) {
+                Map<String, TileCable.RemotePeripheralWrapper> wrappers = this.m_peripheralsByComputer.get(computer);
+                if (wrappers != null) {
+                    this.collectSyncActions(computer, wrappers, peripherals, localName, toDetach, toAttach);
                 }
+            }
+
+            for (TileCable.RemotePeripheralWrapper wrapper : toDetach) {
+                wrapper.detach();
+            }
+            for (TileCable.RemotePeripheralWrapper wrapper : toAttach) {
+                wrapper.attach();
             }
         }
 
@@ -901,27 +981,30 @@ public class TileCable extends TileModemBase implements INetwork {
                     synchronized (this) {
                         int idx = 1;
                         Map<Object, Object> table = new HashMap<>();
-
-                        for (String name : this.m_peripheralWrappersByName.keySet()) {
-                            table.put(idx++, name);
+                        Map<String, TileCable.RemotePeripheralWrapper> wrappers = this.m_peripheralsByComputer
+                            .get(computer);
+                        if (wrappers != null) {
+                            for (String name : wrappers.keySet()) {
+                                table.put(idx++, name);
+                            }
                         }
 
                         return new Object[] { table };
                     }
                 case 1:
-                    String type = this.getTypeRemote(this.parseString(arguments, 0));
+                    String type = this.getTypeRemote(computer, this.parseString(arguments, 0));
                     return new Object[] { type != null };
                 case 2: {
                     // Multiple return values, primary type first, exactly like peripheral.getType
                     // does for a directly attached peripheral.
-                    String[] typeParts = this.getTypesRemote(this.parseString(arguments, 0));
+                    String[] typeParts = this.getTypesRemote(computer, this.parseString(arguments, 0));
                     if (typeParts == null) return null;
                     Object[] typeResult = new Object[typeParts.length];
                     System.arraycopy(typeParts, 0, typeResult, 0, typeParts.length);
                     return typeResult;
                 }
                 case 3:
-                    String[] methodNames = this.getMethodNamesRemote(this.parseString(arguments, 0));
+                    String[] methodNames = this.getMethodNamesRemote(computer, this.parseString(arguments, 0));
                     if (methodNames == null) {
                         return null;
                     }
@@ -938,11 +1021,11 @@ public class TileCable extends TileModemBase implements INetwork {
                     String methodName = this.parseString(arguments, 1);
                     Object[] methodArgs = new Object[arguments.length - 2];
                     System.arraycopy(arguments, 2, methodArgs, 0, arguments.length - 2);
-                    return this.callMethodRemote(remoteName, context, methodName, methodArgs);
+                    return this.callMethodRemote(computer, remoteName, context, methodName, methodArgs);
                 case 5: {
                     String remoteName5 = this.parseString(arguments, 0);
                     String checkType5 = this.parseString(arguments, 1);
-                    String[] types5 = this.getTypesRemote(remoteName5);
+                    String[] types5 = this.getTypesRemote(computer, remoteName5);
                     if (types5 == null) {
                         throw new LuaException("No peripheral: " + remoteName5);
                     }
@@ -963,26 +1046,49 @@ public class TileCable extends TileModemBase implements INetwork {
         @Override
         public void attach(IComputerAccess computer) {
             super.attach(computer);
-            synchronized (this.m_entity.m_attachedPeripherals) {
-                this.m_entity.m_attachedPeripherals.add(this);
+            synchronized (this) {
+                if (!this.m_peripheralsByComputer.containsKey(computer)) {
+                    this.m_peripheralsByComputer.put(computer, new HashMap<>());
+                }
+                synchronized (this.m_entity.m_attachedPeripherals) {
+                    this.m_entity.m_attachedPeripherals.add(this);
+                }
             }
-            this.syncPeripherals(this.m_entity.getNetworkPeripherals());
+            this.syncPeripheralsForComputer(computer, this.m_entity.getNetworkPeripherals());
         }
 
         @Override
         public void detach(IComputerAccess computer) {
+            List<TileCable.RemotePeripheralWrapper> toDetach = Collections.emptyList();
+            IComputerAccess remaining = null;
             synchronized (this) {
-                for (TileCable.RemotePeripheralWrapper wrapper : this.m_peripheralWrappersByName.values()) {
-                    wrapper.detach();
+                Map<String, TileCable.RemotePeripheralWrapper> wrappers = this.m_peripheralsByComputer.remove(computer);
+                if (wrappers != null && !wrappers.isEmpty()) {
+                    toDetach = new ArrayList<>(wrappers.values());
+                    for (TileCable.RemotePeripheralWrapper wrapper : toDetach) {
+                        wrapper.cancel();
+                    }
                 }
-                this.m_peripheralWrappersByName.clear();
+                if (this.m_peripheralsByComputer.isEmpty()) {
+                    synchronized (this.m_entity.m_attachedPeripherals) {
+                        this.m_entity.m_attachedPeripherals.remove(this);
+                    }
+                } else {
+                    remaining = this.m_peripheralsByComputer.keySet()
+                        .iterator()
+                        .next();
+                }
             }
 
-            synchronized (this.m_entity.m_attachedPeripherals) {
-                this.m_entity.m_attachedPeripherals.remove(this);
+            for (TileCable.RemotePeripheralWrapper wrapper : toDetach) {
+                wrapper.detach();
             }
 
-            super.detach(computer);
+            if (remaining == null) {
+                super.detach(computer);
+            } else if (this.getComputer() == computer) {
+                super.attach(remaining);
+            }
         }
 
         @Override
@@ -1011,6 +1117,8 @@ public class TileCable extends TileModemBase implements INetwork {
         private String[] m_methods;
         private Map<String, Integer> m_methodMap;
         private TileCable m_entity;
+        private final AtomicBoolean m_attached = new AtomicBoolean(false);
+        private volatile boolean m_cancelled = false;
 
         public RemotePeripheralWrapper(IPeripheral peripheral, IComputerAccess computer, String name,
             TileCable entity) {
@@ -1039,14 +1147,35 @@ public class TileCable extends TileModemBase implements INetwork {
             }
         }
 
+        public void cancel() {
+            this.m_cancelled = true;
+        }
+
         public void attach() {
-            this.m_peripheral.attach(this);
-            this.m_computer.queueEvent("peripheral", new Object[] { this.getAttachmentName() });
+            if (this.m_cancelled || !this.m_attached.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                this.m_peripheral.attach(this);
+                this.m_computer.queueEvent("peripheral", new Object[] { this.getAttachmentName() });
+            } catch (NotAttachedException ignored) {
+                this.detach();
+                return;
+            }
+            if (this.m_cancelled) {
+                this.detach();
+            }
         }
 
         public void detach() {
+            this.m_cancelled = true;
+            if (!this.m_attached.compareAndSet(true, false)) {
+                return;
+            }
             this.m_peripheral.detach(this);
-            this.m_computer.queueEvent("peripheral_detach", new Object[] { this.getAttachmentName() });
+            try {
+                this.m_computer.queueEvent("peripheral_detach", new Object[] { this.getAttachmentName() });
+            } catch (NotAttachedException ignored) {}
         }
 
         public String getType() {

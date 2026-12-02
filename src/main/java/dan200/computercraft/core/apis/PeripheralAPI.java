@@ -343,21 +343,25 @@ public class PeripheralAPI implements ILuaAPI, IAPIEnvironment.IPeripheralChange
             return this.m_attached;
         }
 
-        public synchronized void attach() {
-            this.m_attached = true;
+        public void attach() {
+            synchronized (this) {
+                this.m_attached = true;
+            }
             this.m_peripheral.attach(this);
         }
 
-        public synchronized void detach() {
+        public void detach() {
             this.m_peripheral.detach(this);
-            this.m_attached = false;
-            Iterator<String> it = this.m_mounts.iterator();
+            synchronized (this) {
+                this.m_attached = false;
+                Iterator<String> it = this.m_mounts.iterator();
 
-            while (it.hasNext()) {
-                PeripheralAPI.this.m_fileSystem.unmount(it.next());
+                while (it.hasNext()) {
+                    PeripheralAPI.this.m_fileSystem.unmount(it.next());
+                }
+
+                this.m_mounts.clear();
             }
-
-            this.m_mounts.clear();
         }
 
         public Object[] call(ILuaContext context, String methodName, Object[] arguments)
